@@ -25,8 +25,8 @@ class FirebaseCustomerMergeRepository implements CustomerMergeRepository {
   FirebaseCustomerMergeRepository({
     FirebaseFirestore? firestore,
     int ordersPerBatch = defaultOrdersPerBatch,
-  })  : _firestoreOverride = firestore,
-        _ordersPerBatch = ordersPerBatch {
+  }) : _firestoreOverride = firestore,
+       _ordersPerBatch = ordersPerBatch {
     if (ordersPerBatch < 1 || ordersPerBatch > maxOrdersPerBatch) {
       throw ArgumentError.value(
         ordersPerBatch,
@@ -92,18 +92,18 @@ class FirebaseCustomerMergeRepository implements CustomerMergeRepository {
     final sourceCustomer = customerFromDocument(sourceSnapshot);
     final targetCustomer = customerFromDocument(targetSnapshot);
 
-    if (sourceCustomer.mergedInto == target) {
-      return const CustomerMergeResult(
-        ordersMoved: 0,
-        addressesAdded: 0,
-        alreadyMerged: true,
-      );
-    }
-
-    final blocker = customerMergeBlocker(
-      source: sourceCustomer,
-      target: targetCustomer,
-    );
+    final alreadyMerged = sourceCustomer.mergedInto == target;
+    final blocker = alreadyMerged
+        ? (targetCustomer.mergedInto != null || targetCustomer.archived
+              ? customerMergeBlocker(
+                  source: sourceCustomer.copyWith(
+                    mergedInto: null,
+                    archived: false,
+                  ),
+                  target: targetCustomer,
+                )
+              : null)
+        : customerMergeBlocker(source: sourceCustomer, target: targetCustomer);
     if (blocker != null) {
       throw StateError(blocker);
     }
@@ -140,6 +140,14 @@ class FirebaseCustomerMergeRepository implements CustomerMergeRepository {
 
       ordersMoved += chunk.docs.length;
       onProgress?.call(ordersMoved);
+    }
+
+    if (alreadyMerged) {
+      return CustomerMergeResult(
+        ordersMoved: ordersMoved,
+        addressesAdded: 0,
+        alreadyMerged: true,
+      );
     }
 
     // Step 2 (LAST, atomic): profile union on TARGET and archive SOURCE.

@@ -203,6 +203,40 @@ void main() {
       expect(draft.customerName, 'Ahmed Raza');
     });
 
+    test('merged phone lookup uses the target phone throughout the draft',
+        () async {
+      final target = _ahmed();
+      final source = Customer(
+        phone: '03009999999',
+        archived: true,
+        mergedInto: target.phone,
+        createdAt: _t,
+        updatedAt: _t,
+      );
+      final container = _container(
+        customers: {source.phone: source, target.phone: target},
+      );
+      final notifier = container.read(orderDraftProvider.notifier);
+
+      await _typePhone(container, source.phone);
+
+      final draft = container.read(orderDraftProvider);
+      expect(draft.customerPhone, target.phone);
+      expect(draft.matchedCustomerPhone, target.phone);
+      notifier.addStandalonePizza(PizzaSize.small);
+      final entryId = container.read(orderDraftProvider).entries.single.id;
+      notifier.setFlavor(entryId, 0, MenuData.flavors.first.id);
+      expect(
+        notifier.buildOrder(
+          orderNumber: '1',
+          businessDate: _t,
+          createdAt: _t,
+        ).customerPhone,
+        target.phone,
+      );
+      expect(notifier.buildCustomerUpsert()!.phone, target.phone);
+    });
+
     test('a typed name is kept when a stored phone is entered', () async {
       final container = _container(
         customers: {'03001234567': _ahmed()},

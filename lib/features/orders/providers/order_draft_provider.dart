@@ -7,6 +7,7 @@ import 'package:hangout_sales_app/features/customers/models/customer.dart';
 import 'package:hangout_sales_app/features/customers/models/customer_address.dart';
 import 'package:hangout_sales_app/features/customers/models/customer_upsert.dart';
 import 'package:hangout_sales_app/features/customers/providers/customer_repository_provider.dart';
+import 'package:hangout_sales_app/features/customers/repositories/customer_repository.dart';
 import 'package:hangout_sales_app/features/customers/services/reorder_mapper.dart';
 import 'package:hangout_sales_app/features/delivery_areas/models/delivery_area.dart';
 import 'package:hangout_sales_app/features/delivery_areas/providers/delivery_areas_provider.dart';
@@ -759,8 +760,9 @@ void setPaymentStatus(PaymentStatus paymentStatus) {
         return;
       }
 
-      final Customer? customer =
-          await ref.read(customerRepositoryProvider).getByPhone(normalized);
+      final Customer? customer = await ref
+          .read(customerRepositoryProvider)
+          .resolveActiveCustomer(normalized);
 
       // The phone changed while the lookup was in flight: drop this result.
       if (state.customerPhone != rawPhone) {
@@ -772,7 +774,10 @@ void setPaymentStatus(PaymentStatus paymentStatus) {
         return;
       }
 
-      state = state.copyWith(matchedCustomerPhone: customer.phone);
+      state = state.copyWith(
+        customerPhone: customer.phone,
+        matchedCustomerPhone: customer.phone,
+      );
       await _applyAutofill(customer);
     } catch (_) {
       // A failed lookup (e.g. network) must never break order entry.

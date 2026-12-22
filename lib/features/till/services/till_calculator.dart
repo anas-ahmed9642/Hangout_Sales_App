@@ -9,6 +9,7 @@ class TillCalculation {
   final double dueOutstanding;
   final double? variance;
   final bool bagNegativeBlocker;
+  final bool expectedTillNegativeBlocker;
 
   const TillCalculation({
     required this.expectedTill,
@@ -18,6 +19,7 @@ class TillCalculation {
     required this.dueOutstanding,
     required this.variance,
     required this.bagNegativeBlocker,
+    required this.expectedTillNegativeBlocker,
   });
 }
 
@@ -101,6 +103,7 @@ class TillCalculator {
           : dueAvailable - dueReceipts,
       variance: countedCash == null ? null : countedCash - till,
       bagNegativeBlocker: bag < 0,
+      expectedTillNegativeBlocker: till < 0,
     );
   }
 }

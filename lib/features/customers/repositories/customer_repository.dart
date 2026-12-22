@@ -44,3 +44,20 @@ abstract class CustomerRepository {
   /// Throws [StateError] when the customer does not exist.
   Future<void> setArchived(String phone, bool archived);
 }
+
+/// Resolves a phone through any customer merge chain. Raw [getByPhone]
+/// remains available to detail, merge, and archive flows.
+extension ActiveCustomerLookup on CustomerRepository {
+  Future<Customer?> resolveActiveCustomer(String phone) async {
+    final seen = <String>{};
+    var currentPhone = phone;
+    while (seen.add(currentPhone)) {
+      final customer = await getByPhone(currentPhone);
+      if (customer == null) return null;
+      final next = customer.mergedInto;
+      if (next == null) return customer;
+      currentPhone = next;
+    }
+    return null;
+  }
+}

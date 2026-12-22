@@ -21,6 +21,7 @@ void main() {
     );
     expect(
       () => TillSession(
+        id: 'session-1',
         businessDate: DateTime(2026),
         openedAt: DateTime(2026),
         openingTill: -1,
@@ -30,6 +31,7 @@ void main() {
     );
     expect(
       TillSession(
+        id: 'session-1',
         businessDate: DateTime(2026),
         openedAt: DateTime(2026),
         openingTill: 0,
@@ -37,6 +39,8 @@ void main() {
         expectedTillAtClose: -2,
         bagAtClose: -3,
         varianceAtClose: -2,
+        closedAt: DateTime(2026, 1, 2),
+        countedTillAtClose: 0,
       ).expectedTillAtClose,
       -2,
     );
@@ -47,6 +51,7 @@ void main() {
     ]) {
       expect(
         () => TillSession(
+          id: 'session-1',
           businessDate: DateTime(2026),
           openedAt: DateTime(2026),
           openingTill: 0,
@@ -57,6 +62,7 @@ void main() {
       );
       expect(
         () => TillSession(
+          id: 'session-1',
           businessDate: DateTime(2026),
           openedAt: DateTime(2026),
           openingTill: 0,
@@ -68,6 +74,7 @@ void main() {
     }
     expect(
       () => TillSession(
+        id: 'session-1',
         businessDate: DateTime(2026),
         openedAt: DateTime(2026),
         openingTill: 0,
@@ -78,13 +85,96 @@ void main() {
     );
   });
   group('payment allocations', () {
+    test(
+      'reversals append corrections with required reason and bounded method totals',
+      () {
+        final summary = PaymentAllocationSummary(
+          orderTotal: 100,
+          allocations: [
+            PaymentAllocation(
+              id: 'r1',
+              method: PaymentMethod.cash,
+              amount: 60,
+              receivedAt: DateTime(2026),
+            ),
+            PaymentAllocation(
+              id: 'v1',
+              method: PaymentMethod.cash,
+              amount: 10,
+              receivedAt: DateTime(2026),
+              kind: PaymentAllocationKind.reversal,
+              reason: 'Entered twice',
+            ),
+          ],
+        );
+        expect(summary.paid, 50);
+        expect(summary.cashPaid, 50);
+        expect(summary.due, 50);
+        expect(
+          () => PaymentAllocation(
+            id: 'v2',
+            method: PaymentMethod.cash,
+            amount: 1,
+            receivedAt: DateTime(2026),
+            kind: PaymentAllocationKind.reversal,
+          ),
+          throwsArgumentError,
+        );
+        expect(
+          () => PaymentAllocationSummary(
+            orderTotal: 100,
+            allocations: [
+              PaymentAllocation(
+                id: 'r1',
+                method: PaymentMethod.cash,
+                amount: 10,
+                receivedAt: DateTime(2026),
+              ),
+              PaymentAllocation(
+                id: 'v1',
+                method: PaymentMethod.cash,
+                amount: 11,
+                receivedAt: DateTime(2026),
+                kind: PaymentAllocationKind.reversal,
+                reason: 'Correction',
+              ),
+            ],
+          ),
+          throwsArgumentError,
+        );
+      },
+    );
+    test('snaps due within one cent to zero', () {
+      final summary = PaymentAllocationSummary(
+        orderTotal: 100,
+        allocations: [
+          PaymentAllocation(
+            id: 'r1',
+            method: PaymentMethod.cash,
+            amount: 99.995,
+            receivedAt: DateTime(2026),
+          ),
+        ],
+      );
+      expect(summary.due, 0);
+      expect(summary.status, AllocationPaymentStatus.paid);
+    });
     test('supports split payments and derives status/due', () {
       final summary = PaymentAllocationSummary(
         orderTotal: 2000,
         allocations: [
-          PaymentAllocation(method: PaymentMethod.cash, amount: 1200),
-          PaymentAllocation(method: PaymentMethod.online, amount: 500),
-          PaymentAllocation(method: PaymentMethod.due, amount: 300),
+          PaymentAllocation(
+            id: 'receipt',
+            receivedAt: DateTime(2026),
+            method: PaymentMethod.cash,
+            amount: 1200,
+          ),
+          PaymentAllocation(
+            id: 'receipt',
+            receivedAt: DateTime(2026),
+            method: PaymentMethod.online,
+            amount: 500,
+          ),
         ],
       );
       expect(summary.paid, 1700);
@@ -95,13 +185,23 @@ void main() {
     });
     test('rejects over-allocation and non-positive amounts', () {
       expect(
-        () => PaymentAllocation(method: PaymentMethod.cash, amount: 0),
+        () => PaymentAllocation(
+          id: 'receipt',
+          receivedAt: DateTime(2026),
+          method: PaymentMethod.cash,
+          amount: 0,
+        ),
         throwsArgumentError,
       );
       for (final allocations in [
-        <PaymentAllocation>[],
-        [PaymentAllocation(method: PaymentMethod.cash, amount: 9)],
-        [PaymentAllocation(method: PaymentMethod.cash, amount: 11)],
+        [
+          PaymentAllocation(
+            id: 'receipt',
+            receivedAt: DateTime(2026),
+            method: PaymentMethod.cash,
+            amount: 11,
+          ),
+        ],
       ]) {
         expect(
           () => PaymentAllocationSummary(
@@ -111,41 +211,99 @@ void main() {
           throwsArgumentError,
         );
       }
+      final partial = PaymentAllocationSummary(
+        orderTotal: 1000,
+        allocations: [
+          PaymentAllocation(
+            id: 'r1',
+            method: PaymentMethod.cash,
+            amount: 400,
+            receivedAt: DateTime(2026),
+          ),
+        ],
+      );
+      expect(partial.due, 600);
+      expect(partial.status, AllocationPaymentStatus.partiallyPaid);
+      expect(
+        () => PaymentAllocation(
+          method: PaymentMethod.due,
+          id: 'due',
+          amount: 1,
+          receivedAt: DateTime(2026),
+        ),
+        throwsArgumentError,
+      );
+      expect(
+        () => PaymentAllocationSummary(
+          orderTotal: 100,
+          allocations: [
+            PaymentAllocation(
+              id: 'r2',
+              method: PaymentMethod.cash,
+              amount: 100.02,
+              receivedAt: DateTime(2026),
+            ),
+          ],
+        ),
+        throwsArgumentError,
+      );
     });
     test('handles zero, due, fully paid and decimal split totals', () {
       final zero = PaymentAllocationSummary(orderTotal: 0, allocations: []);
       expect(zero.status, AllocationPaymentStatus.paid);
       expect(zero.due, 0);
-      final due = PaymentAllocationSummary(
-        orderTotal: 10,
-        allocations: [PaymentAllocation(method: PaymentMethod.due, amount: 10)],
-      );
+      final due = PaymentAllocationSummary(orderTotal: 10, allocations: []);
       expect(due.status, AllocationPaymentStatus.unpaid);
       final paid = PaymentAllocationSummary(
         orderTotal: 10,
         allocations: [
-          PaymentAllocation(method: PaymentMethod.cash, amount: 10),
+          PaymentAllocation(
+            id: 'receipt',
+            receivedAt: DateTime(2026),
+            method: PaymentMethod.cash,
+            amount: 10,
+          ),
         ],
       );
       expect(paid.status, AllocationPaymentStatus.paid);
       final decimal = PaymentAllocationSummary(
         orderTotal: 0.3,
         allocations: [
-          PaymentAllocation(method: PaymentMethod.cash, amount: 0.1),
-          PaymentAllocation(method: PaymentMethod.online, amount: 0.2),
+          PaymentAllocation(
+            id: 'receipt',
+            receivedAt: DateTime(2026),
+            method: PaymentMethod.cash,
+            amount: 0.1,
+          ),
+          PaymentAllocation(
+            id: 'receipt',
+            receivedAt: DateTime(2026),
+            method: PaymentMethod.online,
+            amount: 0.2,
+          ),
         ],
       );
       expect(decimal.due, 0);
       expect(decimal.status, AllocationPaymentStatus.paid);
       expect(
-        () => PaymentAllocation(method: PaymentMethod.cash, amount: -1),
+        () => PaymentAllocation(
+          id: 'receipt',
+          receivedAt: DateTime(2026),
+          method: PaymentMethod.cash,
+          amount: -1,
+        ),
         throwsArgumentError,
       );
       expect(
         () => PaymentAllocationSummary(
           orderTotal: 10,
           allocations: [
-            PaymentAllocation(method: PaymentMethod.cash, amount: 11),
+            PaymentAllocation(
+              id: 'receipt',
+              receivedAt: DateTime(2026),
+              method: PaymentMethod.cash,
+              amount: 11,
+            ),
           ],
         ),
         throwsArgumentError,
@@ -209,10 +367,35 @@ void main() {
       openingTill: 100,
       openingBag: 20,
       movements: [
-        CashMovement(type: CashMovementType.dump, amount: 30),
-        CashMovement(type: CashMovementType.restore, amount: 5),
-        CashMovement(type: CashMovementType.bagRestore, amount: 7),
-        CashMovement(type: CashMovementType.adjustment, amount: -2),
+        CashMovement(
+          id: 'movement',
+          tillSessionId: 'session-1',
+          occurredAt: DateTime(2026),
+          type: CashMovementType.dump,
+          amount: 30,
+        ),
+        CashMovement(
+          id: 'movement',
+          tillSessionId: 'session-1',
+          occurredAt: DateTime(2026),
+          type: CashMovementType.restore,
+          amount: 5,
+        ),
+        CashMovement(
+          id: 'movement',
+          tillSessionId: 'session-1',
+          occurredAt: DateTime(2026),
+          type: CashMovementType.bagRestore,
+          amount: 7,
+        ),
+        CashMovement(
+          id: 'movement',
+          tillSessionId: 'session-1',
+          occurredAt: DateTime(2026),
+          type: CashMovementType.adjustment,
+          amount: -2,
+          reason: 'Correction',
+        ),
       ],
       countedCash: 73,
     );
@@ -224,7 +407,16 @@ void main() {
       TillCalculator.calculate(
         openingTill: 10,
         openingBag: 0,
-        movements: [CashMovement(type: CashMovementType.adjustment, amount: 2)],
+        movements: [
+          CashMovement(
+            id: 'movement',
+            tillSessionId: 'session-1',
+            occurredAt: DateTime(2026),
+            type: CashMovementType.adjustment,
+            amount: 2,
+            reason: 'Correction',
+          ),
+        ],
       ).expectedTill,
       12,
     );
@@ -271,15 +463,47 @@ void main() {
         CashMovementType.restore,
         CashMovementType.bagRestore,
       ]) {
-        expect(() => CashMovement(type: type, amount: 0), throwsArgumentError);
+        expect(
+          () => CashMovement(
+            id: 'movement',
+            tillSessionId: 'session-1',
+            occurredAt: DateTime(2026),
+            type: type,
+            amount: 0,
+          ),
+          throwsArgumentError,
+        );
       }
       expect(
-        () => CashMovement(type: CashMovementType.adjustment, amount: 0),
+        () => CashMovement(
+          id: 'movement',
+          tillSessionId: 'session-1',
+          occurredAt: DateTime(2026),
+          type: CashMovementType.adjustment,
+          amount: 0,
+        ),
         throwsArgumentError,
       );
     },
   );
   test('flags negative bag and rejects negative regular inputs', () {
+    expect(
+      TillCalculator.calculate(
+        openingTill: 0,
+        openingBag: 0,
+        movements: [
+          CashMovement(
+            id: 'm',
+            tillSessionId: 's',
+            occurredAt: DateTime(2026),
+            type: CashMovementType.adjustment,
+            amount: -1,
+            reason: 'Correction',
+          ),
+        ],
+      ).expectedTillNegativeBlocker,
+      isTrue,
+    );
     expect(
       TillCalculator.calculate(
         openingTill: 0,
@@ -302,5 +526,91 @@ void main() {
         throwsArgumentError,
       );
     }
+  });
+  test('rejects incomplete closing figures and empty ids/reasons', () {
+    expect(
+      () => TillSession(
+        id: 's',
+        businessDate: DateTime(2026),
+        openedAt: DateTime(2026),
+        openingTill: 0,
+        openingBag: 0,
+        closedAt: DateTime(2026),
+      ),
+      throwsArgumentError,
+    );
+    expect(
+      () => TillSession(
+        id: 's',
+        businessDate: DateTime(2026),
+        openedAt: DateTime(2026),
+        openingTill: 0,
+        openingBag: 0,
+        expectedTillAtClose: 0,
+      ),
+      throwsArgumentError,
+    );
+    expect(
+      () => TillSession(
+        id: '',
+        businessDate: DateTime(2026),
+        openedAt: DateTime(2026),
+        openingTill: 0,
+        openingBag: 0,
+      ),
+      throwsArgumentError,
+    );
+    expect(
+      () => CashMovement(
+        id: '',
+        tillSessionId: 's',
+        occurredAt: DateTime(2026),
+        type: CashMovementType.dump,
+        amount: 1,
+      ),
+      throwsArgumentError,
+    );
+    expect(
+      () => CashMovement(
+        id: 'm',
+        tillSessionId: '',
+        occurredAt: DateTime(2026),
+        type: CashMovementType.dump,
+        amount: 1,
+      ),
+      throwsArgumentError,
+    );
+    for (final reason in [null, '  ']) {
+      expect(
+        () => CashMovement(
+          id: 'm',
+          tillSessionId: 's',
+          occurredAt: DateTime(2026),
+          type: CashMovementType.adjustment,
+          amount: 1,
+          reason: reason,
+        ),
+        throwsArgumentError,
+      );
+    }
+    expect(
+      () => PaymentAllocation(
+        id: '',
+        method: PaymentMethod.cash,
+        amount: 1,
+        receivedAt: DateTime(2026),
+      ),
+      throwsArgumentError,
+    );
+    expect(
+      () => PaymentAllocation(
+        id: 'r',
+        method: PaymentMethod.cash,
+        amount: 1,
+        receivedAt: DateTime(2026),
+        tillSessionId: '',
+      ),
+      throwsArgumentError,
+    );
   });
 }

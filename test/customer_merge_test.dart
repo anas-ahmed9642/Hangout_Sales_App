@@ -475,6 +475,29 @@ void main() {
       expect((await customers.getByPhone(_target))!.addresses, hasLength(2));
     });
 
+    test('repeat merge moves an order left on an already merged source',
+        () async {
+      await seedPair();
+      await repository.mergeCustomers(
+        sourcePhone: _source,
+        targetPhone: _target,
+        reason: 'Same person',
+      );
+      await _seedOrder(firestore, 'late-order', _source);
+
+      final result = await repository.mergeCustomers(
+        sourcePhone: _source,
+        targetPhone: _target,
+        reason: 'Same person',
+      );
+
+      expect(result.alreadyMerged, isTrue);
+      expect(result.ordersMoved, 1);
+      expect(await _orderIdsFor(firestore, _source), isEmpty);
+      expect(await _orderIdsFor(firestore, _target), ['late-order']);
+      expect(await _historyCount(firestore, 'late-order'), 1);
+    });
+
     test('accepts phones in any format', () async {
       await seedPair();
       await _seedOrder(firestore, 'o1', _source);

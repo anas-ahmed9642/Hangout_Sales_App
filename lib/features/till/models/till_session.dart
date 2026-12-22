@@ -1,4 +1,5 @@
 class TillSession {
+  final String id;
   final DateTime businessDate;
   final DateTime openedAt;
   final DateTime? closedAt;
@@ -11,6 +12,7 @@ class TillSession {
   final String? closingNote;
 
   TillSession({
+    required this.id,
     required this.businessDate,
     required this.openedAt,
     this.closedAt,
@@ -22,6 +24,9 @@ class TillSession {
     this.bagAtClose,
     this.closingNote,
   }) {
+    if (id.trim().isEmpty) {
+      throw ArgumentError.value(id, 'id', 'Must not be empty');
+    }
     for (final value in [openingTill, openingBag, countedTillAtClose]) {
       if (value != null && (!value.isFinite || value < 0)) {
         throw ArgumentError.value(
@@ -42,6 +47,22 @@ class TillSession {
         'varianceAtClose',
         'Must be finite',
       );
+    }
+    final hasClosingFigures =
+        expectedTillAtClose != null ||
+        countedTillAtClose != null ||
+        varianceAtClose != null ||
+        bagAtClose != null;
+    final hasCompleteClosingFigures =
+        expectedTillAtClose != null &&
+        countedTillAtClose != null &&
+        varianceAtClose != null &&
+        bagAtClose != null;
+    if (closedAt == null && hasClosingFigures) {
+      throw ArgumentError('Closing figures require closedAt');
+    }
+    if (closedAt != null && !hasCompleteClosingFigures) {
+      throw ArgumentError('closedAt requires complete closing figures');
     }
   }
 }
