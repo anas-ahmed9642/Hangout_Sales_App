@@ -101,6 +101,7 @@ class OrderEditNotifier extends FamilyNotifier<OrderDraft, Order> {
       deliveryAreaName: order.deliveryAreaName,
       deliveryNotes: order.deliveryNotes,
       paymentStatus: order.paymentStatus,
+      receipts: order.receipts,
     );
   }
 
@@ -658,6 +659,7 @@ class OrderEditNotifier extends FamilyNotifier<OrderDraft, Order> {
       total: total,
       status: _originalOrder.status,
       paymentStatus: _originalOrder.paymentStatus,
+      receipts: state.receipts,
       editCount: _originalOrder.editCount,
     );
   }

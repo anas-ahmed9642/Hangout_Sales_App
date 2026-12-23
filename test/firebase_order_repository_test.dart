@@ -3,6 +3,7 @@ import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hangout_sales_app/features/orders/models/order.dart';
+import 'package:hangout_sales_app/features/orders/models/order_payment.dart';
 import 'package:hangout_sales_app/features/orders/models/pizza_size.dart';
 import 'package:hangout_sales_app/features/orders/providers/order_repository_provider.dart';
 import 'package:hangout_sales_app/features/orders/repositories/firebase_order_repository.dart';
@@ -33,6 +34,82 @@ Order _createTestOrder({
   );
 }
 void main() {
+  test('receipt updates derive summary and reject status bypass or rewrite', () async {
+    final firestore = FakeFirebaseFirestore();
+    final repository = FirebaseOrderRepository(firestore: firestore);
+    final order = _createTestOrder();
+    await repository.createOrder(order);
+    final first = OrderReceipt(id: 'r1', amount: 500, method: ReceiptMethod.cash,
+      receivedAt: DateTime(2026, 9, 1));
+    await repository.updateOrder(order.id, {'receipts': [first]}, changeReason: 'Deposit');
+    final saved = (await firestore.collection('orders').doc(order.id).get()).data()!;
+    expect(saved['amountPaid'], 500);
+    expect(saved['dueAmount'], 600);
+    expect(saved['paymentStatus'], 'unpaid');
+    await expectLater(repository.updateOrder(order.id, {'paymentStatus': 'paid'}, changeReason: 'Bypass'), throwsStateError);
+    await expectLater(repository.updateOrder(order.id, {'receipts': const []}, changeReason: 'Rewrite'), throwsStateError);
+  });
+  test('part-paid order remains in unpaid stream and blocks a lower total', () async {
+    final firestore = FakeFirebaseFirestore();
+    final repository = FirebaseOrderRepository(firestore: firestore);
+    final order = _createTestOrder();
+    await repository.createOrder(order);
+    await repository.updateOrder(order.id, {'receipts': [OrderReceipt(
+      id: 'deposit', amount: 400, method: ReceiptMethod.online,
+      receivedAt: DateTime(2026, 9, 1),
+    )]}, changeReason: 'Deposit');
+    expect(await repository.streamUnpaidOrders().first, hasLength(1));
+    await expectLater(repository.updateOrder(order.id, {'total': 300},
+      changeReason: 'Lower total'), throwsArgumentError);
+  });
+  test('summary fields cannot be bypassed and legacy transitions synchronize them', () async {
+    final firestore = FakeFirebaseFirestore();
+    final repository = FirebaseOrderRepository(firestore: firestore);
+    final order = _createTestOrder();
+    await repository.createOrder(order);
+    await repository.updateOrder(order.id, {'amountPaid': 999, 'dueAmount': 1}, changeReason: 'Attempt bypass');
+    var saved = (await firestore.collection('orders').doc(order.id).get()).data()!;
+    expect([saved['amountPaid'], saved['dueAmount']], [0, 1100]);
+    await repository.updateOrder(order.id, {'paymentStatus': 'paid'}, changeReason: 'Mark paid');
+    saved = (await firestore.collection('orders').doc(order.id).get()).data()!;
+    expect([saved['amountPaid'], saved['dueAmount'], saved['paymentStatus']], [1100, 0, 'paid']);
+    await repository.updateOrder(order.id, {'paymentStatus': 'unpaid'}, changeReason: 'Mark unpaid');
+    saved = (await firestore.collection('orders').doc(order.id).get()).data()!;
+    expect([saved['amountPaid'], saved['dueAmount'], saved['paymentStatus']], [0, 1100, 'unpaid']);
+  });
+  test('malformed stored receipt returns a controlled validation error', () async {
+    final firestore = FakeFirebaseFirestore();
+    final repository = FirebaseOrderRepository(firestore: firestore);
+    final order = _createTestOrder();
+    await repository.createOrder(order);
+    await firestore.collection('orders').doc(order.id).update({'receipts': [{'id': 42}]});
+    await expectLater(repository.getOrder(order.id), throwsA(isA<FormatException>()));
+    await expectLater(repository.updateOrder(order.id, {'status': 'completed'}, changeReason: 'Test'), throwsA(isA<FormatException>()));
+  });
+  test('receipt-only append increments edit count and writes history', () async {
+    final firestore = FakeFirebaseFirestore();
+    final repository = FirebaseOrderRepository(firestore: firestore);
+    final order = _createTestOrder();
+    await repository.createOrder(order);
+    await repository.updateOrder(order.id, {'receipts': [OrderReceipt(id: 'receipt-1', amount: 50,
+      method: ReceiptMethod.cash, receivedAt: DateTime(2026, 9, 1))]}, changeReason: 'Cash received');
+    final saved = (await firestore.collection('orders').doc(order.id).get()).data()!;
+    expect(saved['editCount'], 1);
+    final history = await repository.getOrderHistory(order.id);
+    expect(history.any((entry) => entry['field'] == 'receipts' && entry['changeReason'] == 'Cash received'), isTrue);
+  });
+  test('cancelling with net receipts is rejected', () async {
+    final firestore = FakeFirebaseFirestore();
+    final repository = FirebaseOrderRepository(firestore: firestore);
+    final order = _createTestOrder();
+    await repository.createOrder(order);
+    await repository.updateOrder(order.id, {'receipts': [OrderReceipt(
+      id: 'deposit', amount: 400, method: ReceiptMethod.cash,
+      receivedAt: DateTime(2026, 9, 1),
+    )]}, changeReason: 'Deposit');
+    await expectLater(repository.updateOrder(order.id, {'status': 'cancelled'},
+      changeReason: 'Cancel'), throwsStateError);
+  });
   test(
     'orderRepositoryProvider resolves an OrderRepository',
     () {

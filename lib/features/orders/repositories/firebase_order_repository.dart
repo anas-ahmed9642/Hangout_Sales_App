@@ -4,6 +4,7 @@ import 'package:hangout_sales_app/features/customers/models/customer.dart';
 import 'package:hangout_sales_app/features/customers/models/customer_upsert.dart';
 import 'package:hangout_sales_app/features/customers/repositories/customer_document_mapper.dart';
 import 'package:hangout_sales_app/features/orders/models/order.dart';
+import 'package:hangout_sales_app/features/orders/models/order_payment.dart';
 import 'package:hangout_sales_app/features/orders/models/order_draft.dart';
 import 'order_repository.dart';
 import '../models/order_item.dart';
@@ -14,6 +15,7 @@ import '../models/pizza_size.dart';
 import 'package:collection/collection.dart';
 
 Map<String, dynamic> _orderToMap(order_model.Order order) {
+  final summary = order.paymentSummary;
   return {
     'id': order.id,
     'orderNumber': order.orderNumber,
@@ -32,9 +34,52 @@ Map<String, dynamic> _orderToMap(order_model.Order order) {
     'deliveryCharge': order.deliveryCharge,
     'total': order.total,
     'status': order.status.name,
-    'paymentStatus': order.paymentStatus.name,
+    'paymentStatus': summary.storedPaymentStatus,
+    'receipts': order.receipts.map(_receiptToMap).toList(),
+    'amountPaid': summary.amountPaid,
+    'dueAmount': summary.dueAmount,
     'editCount': order.editCount,
   };
+}
+
+Map<String, dynamic> _receiptToMap(OrderReceipt receipt) => {
+  'id': receipt.id,
+  'amount': receipt.amount,
+  'method': receipt.method.name,
+  'receivedAt': Timestamp.fromDate(receipt.receivedAt),
+  'tillSessionId': receipt.tillSessionId,
+  'kind': receipt.kind.name,
+  'reason': receipt.reason,
+};
+
+OrderReceipt _receiptFromMap(Map<String, dynamic> data) {
+  final id = data['id'];
+  final amount = data['amount'];
+  final method = data['method'];
+  final receivedAt = data['receivedAt'];
+  final tillSessionId = data['tillSessionId'];
+  final kind = data['kind'] ?? 'receipt';
+  final reason = data['reason'];
+  if (id is! String || amount is! num || method is! String ||
+      receivedAt is! Timestamp || (tillSessionId != null && tillSessionId is! String) ||
+      kind is! String || (reason != null && reason is! String)) {
+    throw const FormatException('Stored receipt has invalid fields.');
+  }
+  final parsedMethod = ReceiptMethod.values.where((e) => e.name == method);
+  final parsedKind = OrderReceiptKind.values.where((e) => e.name == kind);
+  if (parsedMethod.isEmpty || parsedKind.isEmpty) {
+    throw const FormatException('Stored receipt has an unknown method or kind.');
+  }
+  try {
+    final receipt = OrderReceipt(id: id, amount: amount.toDouble(),
+      method: parsedMethod.first, receivedAt: receivedAt.toDate(),
+      tillSessionId: tillSessionId as String?, kind: parsedKind.first,
+      reason: reason as String?);
+    OrderPaymentCalculator.calculate(total: double.maxFinite, receipts: [receipt], legacyPaymentStatus: 'unpaid');
+    return receipt;
+  } on ArgumentError catch (error) {
+    throw FormatException('Stored receipt is invalid: ${error.message}');
+  }
 }
 
 Map<String, dynamic> _orderItemToMap(OrderItem item) {
@@ -99,6 +144,9 @@ order_model.Order _orderFromMap(Map<String, dynamic> data) {
       (paymentStatus) => paymentStatus.name == data['paymentStatus'],
       orElse: () => order_model.PaymentStatus.unpaid,
     ),
+    receipts: (data['receipts'] as List<dynamic>?)
+        ?.map((r) => _receiptFromMap(Map<String, dynamic>.from(r as Map)))
+        .toList() ?? const [],
     editCount: (data['editCount'] as num?)?.toInt() ?? 0,
   );
 }
@@ -379,6 +427,7 @@ Stream<List<order_model.Order>> streamUnpaidOrders() {
     };
 
     final isContentEdit = changes.keys.any(contentFields.contains);
+    final requestedChangeKeys = changes.keys.toSet();
 
     final orderRef = _ordersCollection.doc(orderId);
     final historyCollection = orderRef.collection('history');
@@ -399,6 +448,82 @@ Stream<List<order_model.Order>> streamUnpaidOrders() {
         throw StateError('Order $orderId contains no data.');
       }
 
+      final currentReceipts = (currentData['receipts'] as List<dynamic>?)
+          ?.map((r) => _receiptFromMap(Map<String, dynamic>.from(r as Map)))
+          .toList() ?? const <OrderReceipt>[];
+      final currentPaymentStatus = currentData['paymentStatus'] as String? ?? 'unpaid';
+      final currentTotal = (currentData['total'] as num?)?.toDouble() ?? 0;
+      final updatedReceipts = changes['receipts'] as List<dynamic>?;
+      final receipts = updatedReceipts == null
+          ? currentReceipts
+          : updatedReceipts.map((r) => r is OrderReceipt
+              ? r
+              : _receiptFromMap(Map<String, dynamic>.from(r as Map))).toList();
+      if (updatedReceipts != null) {
+        if (receipts.length < currentReceipts.length ||
+            !const DeepCollectionEquality().equals(
+              currentReceipts.map(_receiptToMap).toList(),
+              receipts.take(currentReceipts.length).map(_receiptToMap).toList(),
+            )) {
+          throw StateError('Receipts are append-only; append a reversal to correct a receipt.');
+        }
+      }
+      if (receipts.isNotEmpty) {
+        final summary = OrderPaymentCalculator.calculate(
+          total: changes['total'] is num ? (changes['total'] as num).toDouble() : currentTotal,
+          receipts: receipts,
+          legacyPaymentStatus: currentPaymentStatus,
+        );
+        if (changes.containsKey('paymentStatus') &&
+            changes['paymentStatus'] != summary.storedPaymentStatus) {
+          throw StateError('paymentStatus must match the receipt summary.');
+        }
+      }
+      if (changes.containsKey('paymentStatus') && receipts.isEmpty &&
+          changes['paymentStatus'] != 'paid' && changes['paymentStatus'] != 'unpaid') {
+        throw ArgumentError('Invalid paymentStatus.');
+      }
+      if (changes['total'] is num) {
+        OrderPaymentCalculator.validateTotalEdit((changes['total'] as num).toDouble(), receipts);
+      }
+      if (changes['status'] == OrderStatus.cancelled.name &&
+          OrderPaymentCalculator.calculate(total: currentTotal, receipts: currentReceipts,
+            legacyPaymentStatus: currentPaymentStatus).amountPaid > OrderPaymentCalculator.tolerance) {
+        throw StateError('Reverse receipts before cancelling an order.');
+      }
+      if (changes.containsKey('receipts') || changes.containsKey('total')) {
+        final total = changes['total'] is num ? (changes['total'] as num).toDouble() : currentTotal;
+        final summary = OrderPaymentCalculator.calculate(
+          total: total,
+          receipts: receipts,
+          legacyPaymentStatus: currentPaymentStatus,
+        );
+        changes = {...changes,
+          'receipts': receipts.map(_receiptToMap).toList(),
+          'paymentStatus': summary.storedPaymentStatus,
+          'amountPaid': summary.amountPaid,
+          'dueAmount': summary.dueAmount,
+        };
+      }
+      if (receipts.isEmpty && changes.containsKey('paymentStatus')) {
+        final legacyStatus = changes['paymentStatus'] as String;
+        final summary = OrderPaymentCalculator.calculate(
+          total: changes['total'] is num ? (changes['total'] as num).toDouble() : currentTotal,
+          receipts: const [], legacyPaymentStatus: legacyStatus);
+        changes = {...changes, 'amountPaid': summary.amountPaid, 'dueAmount': summary.dueAmount};
+      } else if (receipts.isNotEmpty &&
+          (changes.containsKey('amountPaid') || changes.containsKey('dueAmount'))) {
+        final summary = OrderPaymentCalculator.calculate(
+          total: changes['total'] is num ? (changes['total'] as num).toDouble() : currentTotal,
+          receipts: receipts, legacyPaymentStatus: currentPaymentStatus);
+        changes = {...changes, 'amountPaid': summary.amountPaid, 'dueAmount': summary.dueAmount};
+      } else if (changes.containsKey('amountPaid') || changes.containsKey('dueAmount')) {
+        final summary = OrderPaymentCalculator.calculate(
+          total: changes['total'] is num ? (changes['total'] as num).toDouble() : currentTotal,
+          receipts: const [], legacyPaymentStatus: changes['paymentStatus'] as String? ?? currentPaymentStatus);
+        changes = {...changes, 'amountPaid': summary.amountPaid, 'dueAmount': summary.dueAmount};
+      }
+
       final currentStatus = currentData['status'] as String?;
 
       if (isContentEdit &&
@@ -413,6 +538,7 @@ final currentEditCount =
     (currentData['editCount'] as num?)?.toInt() ?? 0;
 
 final changedEntries = changes.entries.where((entry) {
+  if (!requestedChangeKeys.contains(entry.key)) return false;
   final oldValue = currentData[entry.key];
   final newValue = entry.value;
 
@@ -433,7 +559,7 @@ final updateData = <String, dynamic>{
 // can still be marked paid.)
 final bumpsEditCount =
     hasContentEdit ||
-    changedEntries.any((entry) => entry.key == 'paymentStatus');
+    changedEntries.any((entry) => entry.key == 'paymentStatus' || entry.key == 'status' || entry.key == 'receipts');
 if (bumpsEditCount) {
   updateData['editCount'] = currentEditCount + 1;
 }

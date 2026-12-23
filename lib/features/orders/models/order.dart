@@ -1,5 +1,6 @@
 import 'order_item.dart';
 import 'deal.dart';
+import 'order_payment.dart';
 
 enum OrderStatus {
   pending,
@@ -46,6 +47,12 @@ class Order {
 
   /// Describes whether the customer has paid.
   final PaymentStatus paymentStatus;
+  final List<OrderReceipt> receipts;
+  OrderPaymentSummary get paymentSummary => OrderPaymentCalculator.calculate(
+    total: total,
+    receipts: receipts,
+    legacyPaymentStatus: paymentStatus.name,
+  );
   final int editCount;
   const Order({
     required this.id,
@@ -66,6 +73,7 @@ class Order {
     required this.total,
     required this.status,
     required this.paymentStatus,
+    this.receipts = const [],
     this.editCount = 0,
   });
 }

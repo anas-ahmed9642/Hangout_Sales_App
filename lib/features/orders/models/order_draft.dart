@@ -1,4 +1,5 @@
 import 'package:hangout_sales_app/features/orders/models/order.dart';
+import 'order_payment.dart';
 
 import 'order_draft_entry.dart';
 
@@ -23,6 +24,7 @@ class OrderDraft {
   final double deliveryCharge;
 
   final PaymentStatus paymentStatus;
+  final List<OrderReceipt> receipts;
 
   /// Normalized phone of the autofill-matched customer, if any.
   final String? matchedCustomerPhone;
@@ -67,6 +69,7 @@ class OrderDraft {
     this.customerAddress,
     this.deliveryCharge = 0,
     this.paymentStatus = PaymentStatus.unpaid,
+    this.receipts = const [],
     this.matchedCustomerPhone,
     this.selectedAddressId,
     this.customerMapLink,
@@ -91,6 +94,7 @@ class OrderDraft {
     bool clearCustomerAddress = false,
     double? deliveryCharge,
     PaymentStatus? paymentStatus,
+    List<OrderReceipt>? receipts,
     String? matchedCustomerPhone,
     bool clearMatchedCustomerPhone = false,
     String? selectedAddressId,
@@ -124,6 +128,7 @@ class OrderDraft {
           : customerAddress ?? this.customerAddress,
       deliveryCharge: deliveryCharge ?? this.deliveryCharge,
       paymentStatus: paymentStatus ?? this.paymentStatus,
+      receipts: receipts ?? this.receipts,
       matchedCustomerPhone: clearMatchedCustomerPhone
           ? null
           : matchedCustomerPhone ?? this.matchedCustomerPhone,

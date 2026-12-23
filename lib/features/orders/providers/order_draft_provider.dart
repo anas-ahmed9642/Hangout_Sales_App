@@ -582,6 +582,7 @@ Order buildOrder({
     total: grandTotal,
     status: OrderStatus.pending,
     paymentStatus: state.paymentStatus,
+    receipts: state.receipts,
   );
 }
 OrderItem _buildOrderItem(
